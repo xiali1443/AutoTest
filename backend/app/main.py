@@ -35,7 +35,7 @@ def create_app(settings:Settings|None=None):
         finally:
             scheduler.stop();db.engine.dispose()
 
-    app=FastAPI(title="AutoTest 智能汽车软件自动化测试平台",version="0.3.0",description="所有车辆、ECU、报文及故障均在本地虚拟环境内模拟。",lifespan=lifespan)
+    app=FastAPI(title="AutoTest 智能汽车软件自动化测试平台",version="0.4.0",description="所有车辆、ECU、报文及故障均在本地虚拟环境内模拟。",lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request,exc:RequestValidationError):
         # Pydantic may echo NaN/Infinity or non-serializable exception context in error input.

@@ -13,13 +13,15 @@ const seedCases:TestCase[]=[
 const demoDevices:Device[]=[{id:'virt-01',name:'虚拟座舱台架 01',kind:'虚拟 CAN',status:'online'},{id:'virt-02',name:'虚拟车身台架 02',kind:'虚拟 CAN',status:'online'},{id:'virt-03',name:'虚拟电池台架 03',kind:'虚拟 CAN',status:'offline'}]
 const projects:Project[]=[{id:'demo-project',name:'虚拟汽车软件验收',version:'v0.1',description:'Standalone mock · 非真实测试数据',status:'active'}]
 interface MockRun extends Run {case_snapshots?:CaseSnapshot[];result_records?:RunResult[]}
-interface Store {cases:TestCase[];runs:MockRun[];defects:Defect[];faults:string[]}
+interface Store {cases:TestCase[];runs:MockRun[];defects:Defect[];faults:string[];deviceFaults?:Record<string,string[]>}
 const fresh=():Store=>({cases:structuredClone(seedCases),runs:[],defects:[],faults:[]})
 let memory:Store=fresh()
 function getStore():Store {try{return JSON.parse(localStorage.getItem(KEY)||'null')||fresh()}catch{return structuredClone(memory)}}
 function save(s:Store){const serialized=JSON.stringify(s);memory=JSON.parse(serialized);try{localStorage.setItem(KEY,serialized)}catch{}}
 function page<T>(items:T[]):Page<T>{return{items,total:items.length,page:1,page_size:items.length}}
 function fail(m:string):never{throw new Error(m)}
+function deviceFaults(s:Store,id:string){return s.deviceFaults?.[id]??(id==='virt-01'?s.faults:[])}
+function checkDevice(id:string){if(!demoDevices.some(d=>d.id===id))fail('虚拟设备不存在')}
 function snapshot(c:TestCase):CaseSnapshot{return {...JSON.parse(JSON.stringify(c)),assertion_revision:'mock-assertion-v1'}}
 function makeResult(r:MockRun,c:CaseSnapshot,status?:string):RunResult {
  const bad=isFailed(c,r.faults||[]),resultStatus=status||(bad?'failed':'passed')
@@ -53,7 +55,7 @@ function createMockRun(input:RunInput,original?:CaseSnapshot[]):Run {
  const device=demoDevices.find(x=>x.id===input.device_id)
  if(!device||device.status==='offline'||s.runs.some(r=>r.device_id===device.id&&['queued','running'].includes(r.status)))fail('设备不可用')
  const snaps=original?JSON.parse(JSON.stringify(original)) as CaseSnapshot[]:input.case_ids.map(id=>snapshot(s.cases.find(c=>c.id===id)??fail('用例不存在')))
- const run:MockRun={...input,faults:[...(input.faults??s.faults)],id:uuid(),status:'queued',progress:0,total:snaps.length,passed:0,failed:0,created_at:now(),started_at:now(),case_snapshots:snaps,result_records:[]}
+ const run:MockRun={...input,faults:[...(input.faults??deviceFaults(s,input.device_id))],id:uuid(),status:'queued',progress:0,total:snaps.length,passed:0,failed:0,created_at:now(),started_at:now(),case_snapshots:snaps,result_records:[]}
  s.runs.unshift(run);save(s);return run
 }
 function compareMock(left:MockRun,right:MockRun):Comparison{
@@ -80,9 +82,9 @@ function eligible(s:Store,d:Defect):RetestCandidate[]{
  const latest=rows[0]
  return rows.map(c=>({...c,latest:c.run_id===latest?.run_id,eligible_for_resolution:c.run_id===latest?.run_id&&c.result_status==='passed',superseded_by:c.run_id!==latest?.run_id?latest?.run_id:null,reason:c.run_id===latest?.run_id?c.result_status==='passed'?'最新有效断言通过':'最新有效断言失败':'历史可比断言；已有更新执行结果'}))
 }
-function telemetry(t=new Date(), faults=getStore().faults):Telemetry {
+function telemetry(t=new Date(), faults:string[]=[],id='virt-01'):Telemetry {
  const x=t.getTime()/1000;const speed=Math.max(0,Math.round(48+18*Math.sin(x/11)+6*Math.sin(x/3)));const battery= faults.includes('battery_overheat')?67: Math.round((35+Math.sin(x/8)*3)*10)/10;
- return {timestamp:t.toISOString(),device_id:'virt-01',simulated:true,speed_kph:speed,rpm:speed*31+600,soc_pct:78,voltage_v:382.1,current_a:Math.round(30+Math.sin(x/3)*12),battery_temp_c:battery,doors:{front_left:false,front_right:false,rear_left:false,rear_right:false},windows:{front_left:false,front_right:false,rear_left:false,rear_right:false},bluetooth_connected:!faults.includes('bluetooth_timeout'),volume:17,hvac_on:true,hvac_temp_c:faults.includes('hvac_feedback')?28:23,alerts:faults.map(x=>'模拟故障 · '+x),can_frames:faults.includes('can_drop')?[]:[{timestamp:t.toISOString(),can_id:'0x101',name:'DEMO_POWER',data:[speed,0,11,0,0,0,0,0],dlc:8},{timestamp:t.toISOString(),can_id:'0x102',name:'DEMO_BATTERY',data:[78,38,0,Math.floor(battery),0,0,0,0],dlc:8},{timestamp:t.toISOString(),can_id:'0x103',name:'DEMO_COCKPIT',data:[17,23,1,0,0,0,0,0],dlc:8}],lights_on:true,seatbelt_fastened:true,locked:false,display_on:true}
+ return {timestamp:t.toISOString(),device_id:id,simulated:true,speed_kph:speed,rpm:speed*31+600,soc_pct:78,voltage_v:382.1,current_a:Math.round(30+Math.sin(x/3)*12),battery_temp_c:battery,doors:{front_left:false,front_right:false,rear_left:false,rear_right:false},windows:{front_left:false,front_right:false,rear_left:false,rear_right:false},bluetooth_connected:!faults.includes('bluetooth_timeout'),volume:17,hvac_on:true,hvac_temp_c:faults.includes('hvac_feedback')?28:23,alerts:faults.map(x=>'模拟故障 · '+x),can_frames:faults.includes('can_drop')?[]:[{timestamp:t.toISOString(),can_id:'0x101',name:'DEMO_POWER',data:[speed,0,11,0,0,0,0,0],dlc:8},{timestamp:t.toISOString(),can_id:'0x102',name:'DEMO_BATTERY',data:[78,38,0,Math.floor(battery),0,0,0,0],dlc:8},{timestamp:t.toISOString(),can_id:'0x103',name:'DEMO_COCKPIT',data:[17,23,1,0,0,0,0,0],dlc:8}],lights_on:true,seatbelt_fastened:true,locked:false,display_on:true}
 }
 export const mock={
  async login(username:string,password:string){if(!username||!password)fail('请输入账号和密码');return{access_token:'mock-session',user:{id:'mock-admin',username,role:'admin',display_name:'模拟管理员'} as User}},
@@ -113,9 +115,9 @@ export const mock={
  }else input={...input,resolution_method:null,resolution_reason:null,resolved_by:null,resolved_at:null}
  Object.assign(d,input);save(s);return d},
  async dashboard():Promise<Dashboard>{const s=active(getStore());const rows=s.runs.flatMap(r=>r.result_records??[]),assertions=rows.filter(r=>['passed','failed'].includes(r.status)),passed=assertions.filter(r=>r.status==='passed').length;const groups=new Map<string,{total:number;passed:number;failed:number}>();for(const r of assertions){const x=groups.get(r.module)||{total:0,passed:0,failed:0};x.total++;x[r.status as 'passed'|'failed']++;groups.set(r.module,x)}const trend=Array.from({length:7},(_,i)=>{const date=new Date(Date.now()-(6-i)*86400000).toISOString().slice(0,10);const rs=s.runs.filter(r=>r.created_at.slice(0,10)===date).flatMap(r=>r.result_records??[]);return{date,passed:rs.filter(r=>r.status==='passed').length,failed:rs.filter(r=>r.status==='failed').length}});return{total_runs:s.runs.length,pass_rate:assertions.length?passed/assertions.length*100:null,online_devices:2,open_defects:s.defects.filter(d=>d.status!=='closed').length,trend,modules:[...groups].map(([module,counts])=>({module,...counts})),recent_runs:s.runs.slice(0,6)}},
- async telemetry(){return telemetry()},
- async history(){return page(Array.from({length:30},(_,i)=>telemetry(new Date(Date.now()-(29-i)*2000))))},
- async setFaults(faults:string[]){const s=getStore();s.faults=faults;save(s);return {faults}},
- async getFaults(){return {faults:getStore().faults}},
+ async telemetry(id='virt-01'){checkDevice(id);return telemetry(new Date(),deviceFaults(getStore(),id),id)},
+ async history(id='virt-01'){checkDevice(id);const fs=deviceFaults(getStore(),id);return page(Array.from({length:30},(_,i)=>telemetry(new Date(Date.now()-(29-i)*2000),fs,id)))},
+ async setFaults(faults:string[],id='virt-01'){checkDevice(id);const s=getStore();s.deviceFaults={...s.deviceFaults,[id]:[...faults]};if(id==='virt-01')s.faults=[...faults];save(s);return {faults:[...faults]}},
+ async getFaults(id='virt-01'){checkDevice(id);return {faults:deviceFaults(getStore(),id)}},
  async report(id:string,format:string):Promise<Blob>{const summary=await mock.reportSummary(id);const run=summary.run;const rs=summary.results;if(format==='json')return new Blob([JSON.stringify(summary,null,2)],{type:'application/json'});if(format==='csv')return new Blob(['"MOCK","case","status"\n'+rs.map(r=>['MOCK',r.case_name,r.status].map(s=>'"'+s.replace(/"/g,'""')+'"').join(',')).join('\n')],{type:'text/csv'});const esc=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]||c));return new Blob(['<!DOCTYPE html><meta charset="utf-8"><h1>MOCK · '+esc(run.name)+'</h1><p>此报告不是实际引擎结果。</p><p>计划 '+summary.planned+' · 有效断言 '+summary.asserted+' · 通过 '+summary.passed+' · 失败 '+summary.failed+' · 取消 '+summary.cancelled+' · 异常 '+summary.error+' · 未执行 '+summary.not_run+' · 通过率 '+(summary.pass_rate===null?'无有效断言':summary.pass_rate+'%')+' · 完成度 '+summary.completion_rate+'%</p><ul>'+rs.map(r=>'<li>'+esc(r.case_name)+' — '+esc(r.status)+'</li>').join('')+'</ul>'],{type:'text/html'})}
 }
