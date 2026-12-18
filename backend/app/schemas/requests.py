@@ -76,7 +76,9 @@ class DefectUpdate(RequestBody):
     status: Literal["open","in_progress","resolved","closed"]|None=None
     assignee: str|None=Field(default=None,max_length=120)
     description: str|None=None
-    retest_run_ids: list[str]|None=None
+    retest_run_ids: list[str]|None=Field(default=None,max_length=100)
+    resolution_method: Literal["manual","retest"]|None=None
+    resolution_reason: str|None=Field(default=None,max_length=2000)
 
 class UserCreate(RequestBody):
     username: str=Field(min_length=3,max_length=64,pattern=r"^[a-zA-Z0-9_.-]+$")

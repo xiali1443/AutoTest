@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Any, Callable
 
 from .simulator import VirtualVehicle
+from .identity import ENGINE_SEMANTICS_VERSION, assertion_revision
 
 
 @dataclass(frozen=True)
@@ -17,24 +18,37 @@ class Case:
     steps: tuple[str, ...]
     expected: Any
     observe: Callable[[VirtualVehicle], Any]
+    assertion_version: str = "1"
+
+    def identity(self) -> dict:
+        revision = assertion_revision(self.id, self.assertion_version, self.expected, self.observe)
+        return {
+            "script_ref": self.id,
+            "assertion_version": self.assertion_version,
+            "assertion_revision": revision,
+            "assertion_fingerprint": revision,
+            "engine_semantics_version": ENGINE_SEMANTICS_VERSION,
+        }
 
     def metadata(self):
         return {
             "id": self.id, "name": self.name, "module": self.module, "priority": self.priority,
             "preconditions": "独立虚拟车辆，固定种子、初始状态；场景故障按步骤配置",
             "steps": list(self.steps), "expected": deepcopy(self.expected),
-            "script_ref": self.id, "description": "；".join(self.steps),
+            "description": "；".join(self.steps), **self.identity(),
         }
 
 
 _CASES: dict[str, Case] = {}
 
 
-def register(id, name, module, priority, steps, expected):
+def register(id, name, module, priority, steps, expected, *, assertion_version="1"):
     def add(fn):
         if id in _CASES:
             raise ValueError(f"Duplicate registered ID {id}")
-        _CASES[id] = Case(id, name, module, priority, tuple(steps), expected, fn)
+        if not isinstance(assertion_version, str) or not assertion_version:
+            raise ValueError("Registered assertion version must be a nonempty string")
+        _CASES[id] = Case(id, name, module, priority, tuple(steps), expected, fn, assertion_version)
         return fn
     return add
 

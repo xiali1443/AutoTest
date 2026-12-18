@@ -12,6 +12,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .cases import get_case, list_cases
+from .identity import ENGINE_SEMANTICS_VERSION
 from .simulator import FAULTS, VirtualVehicle, validate_fault
 
 
@@ -185,12 +186,21 @@ class TestEngine:
         case_delay_s: float = 0.0,
         timeout_s: float | None = None,
         case_timeout_s: float = 10.0,
+        expected_revisions: dict[str, str] | None = None,
     ) -> dict:
         if not isinstance(case_ids, (list, tuple)) or not case_ids:
             raise ValueError("At least one registered case ID is required")
         if len(case_ids) > 1000:
             raise ValueError("Maximum 1000 registered cases per run")
         cases = [get_case(case_id) for case_id in case_ids]
+        identities = [case.identity() for case in cases]
+        if expected_revisions is not None:
+            # A pinned job must never silently execute a newer definition.
+            if not isinstance(expected_revisions, dict) or set(expected_revisions) != set(case_ids):
+                raise ValueError("Expected revisions must cover exactly the selected registered IDs")
+            for case, identity in zip(cases, identities):
+                if expected_revisions[case.id] != identity["assertion_revision"]:
+                    raise ValueError(f"Assertion revision changed for {case.id}; create a new versioned run")
         if not 0 <= case_delay_s <= 60:
             raise ValueError("case_delay_s must be between 0 and 60")
         if not 0 < case_timeout_s <= 300:
@@ -210,6 +220,8 @@ class TestEngine:
                     "status": "running", "started_at": utc_now(), "finished_at": None,
                     "device_id": self.device_id, "simulated": True, "seed": self.seed,
                     "faults": list(configured_faults), "fault_config": configured_faults,
+                    "engine_semantics_version": ENGINE_SEMANTICS_VERSION,
+                    "planned_assertions": deepcopy(identities),
                     "total": len(cases), "passed": 0, "failed": 0,
                     "cancelled": 0, "errors": 0, "progress": 0, "results": [],
                     "callback_errors": [],
@@ -227,13 +239,14 @@ class TestEngine:
                         # Listener failure must not abort the test or falsify its result.
                         summary["callback_errors"].append(f"{type(exc).__name__}: {exc}")
 
-            for case in cases:
+            for case, identity in zip(cases, identities):
                 case_start = monotonic()
                 case_started_at = utc_now()
-                logs = [f"开始注册用例 {case.id}: {case.name}"]
+                logs = [f"准备注册用例 {case.id}: {case.name}"]
                 event_log = lambda message: emit("run.log", {"message": message, "case_id": case.id, "level": "info"})
                 event_log(logs[0])
                 actual = None
+                execution_started = False
                 error = None
                 status = "passed"
                 if self._cancel.is_set():
@@ -257,6 +270,8 @@ class TestEngine:
                             with VirtualVehicle(self.seed, self.device_id) as vehicle:
                                 for fault, cfg in configured_faults.items():
                                     vehicle.inject_fault(fault, cfg)
+                                execution_started = True
+                                logs.append(f"执行注册用例 {case.id}")
                                 logs.extend(case.steps)
                                 actual = case.observe(vehicle)
                                 status = "passed" if actual == case.expected else "failed"
@@ -269,11 +284,23 @@ class TestEngine:
                             status, error = "error", "执行超时"
                         elif self._cancel.is_set():
                             status, error = "cancelled", "任务执行期间取消"
-                logs.append(f"观察值: {json.dumps(actual, ensure_ascii=False, sort_keys=True)}")
+                if execution_started:
+                    logs.append(f"观察值: {json.dumps(actual, ensure_ascii=False, sort_keys=True)}")
+                else:
+                    logs.append("未启动实际观察步骤")
+                if status not in ("passed", "failed"):
+                    logs.append("没有有效的断言结果；不得计为功能失败或通过")
                 logs.append(f"判定: {status}" + (f" ({error})" if error else ""))
                 result = {
                     "run_id": summary["run_id"], "case_id": case.id, "case_name": case.name,
                     "module": case.module, "status": status, "expected": deepcopy(case.expected),
+                    **identity,
+                    "execution_started": execution_started,
+                    "assertion_completed": status in ("passed", "failed"),
+                    "outcome_kind": (
+                        "assertion" if status in ("passed", "failed") else
+                        "cancelled" if status == "cancelled" else "infrastructure_error"
+                    ),
                     "actual": actual, "error_message": error,
                     "duration_ms": round((monotonic() - case_start) * 1000),
                     "started_at": case_started_at, "finished_at": utc_now(), "logs": logs,

@@ -38,3 +38,9 @@ erDiagram
 | audit | 用户、action、entity_id、timestamp、details；不保存密码和 token |
 
 数据库 schema 来源为 `backend/app/models/entities.py`；迁移在 `backend/alembic/versions`。
+
+## v0.2 新证据字段
+- runs.request_fingerprint：原始请求语义 SHA-256；snapshots 保存业务 case version、script_ref、assertion_revision、assertion_expected 等。
+- results.script_ref / assertion_revision / case_version：独立记录执行时验证的断言身份，旧结果缺失时不可比较。
+- defects.resolution_method / resolution_reason / resolved_by / resolved_at：复测或人工解决方式、理由、操作者与时间；旧状态 legacy_unverified 不代表已有效证明。审计历史保留。
+- revision 8af02c11b202 仅追加 nullable 列及标记旧缺陷，不伪造旧证据。自动升级支持精确 v0.1 未版本化表结构。

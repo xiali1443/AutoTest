@@ -4,14 +4,15 @@ import logging
 import time
 from threading import Event, Thread, Lock
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, or_, exists
 from app.models.entities import Device, Run, Reservation, Result, RunLog, TelemetrySample
 from app.repositories.database import now,serialize
+from app.services.evidence import identity, validate_snapshot
 
 log=logging.getLogger(__name__)
 TERMINAL={"passed","failed","cancelled","error"}
 def run_view(r):
-    return serialize(r,("snapshots","idempotency_key","cancel_requested"))
+    return dict(serialize(r,("snapshots","idempotency_key","request_fingerprint","cancel_requested")),execution_snapshots=r.snapshots)
 
 class Scheduler:
     def __init__(self,db,adapter,bus,case_delay_s=.2):
@@ -68,14 +69,11 @@ class Scheduler:
     def claim(self):
         self.recover_expired()
         with self.db.session() as s:
-            rows=s.scalars(select(Run).where(Run.status=="queued").order_by(Run.created_at).limit(100)).all()
+            ts=now()
+            blocked=exists(select(Reservation.id).where(Reservation.device_id==Run.device_id,Reservation.starts_at<=ts,Reservation.ends_at>ts,Reservation.user_id!=Run.creator_id))
+            rows=s.scalars(select(Run).join(Device,Device.id==Run.device_id).where(Run.status=="queued",or_(Run.scheduled_at.is_(None),Run.scheduled_at<=ts),Device.active_run_id.is_(None),Device.status=="online",~blocked).order_by(Run.created_at,Run.id).limit(100)).all()
             for r in rows:
-                if r.scheduled_at and r.scheduled_at>now(): continue
-                d=s.get(Device,r.device_id)
-                if not d or d.active_run_id or d.status=="offline": continue
-                reservation=s.scalar(select(Reservation).where(Reservation.device_id==d.id,Reservation.starts_at<=now(),Reservation.ends_at>now(),Reservation.user_id!=r.creator_id))
-                if reservation: continue
-                lock=s.execute(update(Device).where(Device.id==d.id,Device.active_run_id.is_(None),Device.status=="online").values(active_run_id=r.id,status="busy"))
+                lock=s.execute(update(Device).where(Device.id==r.device_id,Device.active_run_id.is_(None),Device.status=="online").values(active_run_id=r.id,status="busy"))
                 if lock.rowcount!=1: continue
                 claim=s.execute(update(Run).where(Run.id==r.id,Run.status=="queued").values(status="running",started_at=now()))
                 if claim.rowcount!=1:
@@ -154,6 +152,8 @@ class Scheduler:
                 except Exception: log.exception("cancel monitor failed")
         watcher=None
         try:
+            catalogue={c["id"]:c for c in self.adapter.catalogue()}
+            for snap in data["snapshots"]: validate_snapshot(snap,catalogue)
             engine=self.adapter.create(device)
             with self.lock: self.active[rid]=engine
             for fault in data["faults"]: engine.inject_fault(fault)
@@ -173,7 +173,7 @@ class Scheduler:
                         self.append_log(rid,project,payload.get("level","info"),payload.get("message",str(payload)),cid)
                     elif kind=="telemetry":
                         self.persist_telemetry(payload,project,device,rid)
-                summary=engine.run([case["script_ref"]],run_id=rid,on_event=on_event,case_delay_s=self.case_delay_s)
+                summary=engine.run([case["script_ref"]],run_id=rid,on_event=on_event,case_delay_s=self.case_delay_s,expected_revisions={case["script_ref"]:case["assertion_revision"]})
                 results=summary.get("results",[])
                 if not results:
                     if summary.get("status")=="cancelled": break
@@ -181,16 +181,17 @@ class Scheduler:
                 if len(results)!=1:
                     raise RuntimeError("Unexpected engine result count")
                 rr=results[0]
+                if identity(rr)!=identity(case): raise RuntimeError("Engine result assertion revision differs from pinned snapshot")
                 status=rr["status"]
                 if status not in {"passed","failed","cancelled","error"}:
                     raise RuntimeError(f"Unexpected result status: {status}")
                 with self.db.session() as s:
                     r=s.get(Run,rid)
-                    s.add(Result(run_id=rid,case_id=cid,case_name=case["name"],module=case["module"],status=status,
+                    s.add(Result(run_id=rid,case_id=cid,case_name=case["name"],module=case["module"],status=status,script_ref=case["script_ref"],assertion_revision=case["assertion_revision"],case_version=case["version"],
                                  expected=rr.get("expected"),actual=rr.get("actual"),error_message=rr.get("error_message"),
                                  duration_ms=float(rr.get("duration_ms",0)),started_at=rr.get("started_at") or now(),finished_at=rr.get("finished_at") or now(),logs=rr.get("logs",[])))
                     if status=="passed": r.passed+=1
-                    elif status in {"failed","error"}: r.failed+=1
+                    elif status=="failed": r.failed+=1
                     r.progress=round((index+1)/r.total*100)
                 self.publish_run(rid)
                 if status=="cancelled": break

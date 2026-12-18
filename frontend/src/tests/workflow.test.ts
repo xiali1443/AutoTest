@@ -17,7 +17,7 @@ describe('explicit MOCK workflow',()=>{
     expect((await mock.run(failure.id)).status).toBe('failed')
     expect((await mock.results(failure.id)).items[0].error_message).toContain('MOCK')
     const defect=await mock.createDefect({title:'反馈异常',severity:'high',status:'open',run_id:failure.id,case_id:item.id})
-    await mock.patchDefect(defect.id,{status:'closed'})
+    await mock.patchDefect(defect.id,{status:'closed',resolution_method:'manual',resolution_reason:'Mock 操作演示，不视为复测通过'})
     expect((await mock.defects()).items.find(d=>d.id===defect.id)?.status).toBe('closed')
     const success=await mock.createRun({name:'蓝牙复测',device_id:active.id,case_ids:[item.id],faults:[]})
     vi.advanceTimersByTime(10000)

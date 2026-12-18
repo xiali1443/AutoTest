@@ -70,7 +70,7 @@ with TestEngine(seed=42, device_id="virtual-001") as engine:
 
 | 方法 | 返回 / 行为 |
 |---|---|
-| `list_cases()` | 全部预注册元数据：id、name、module、priority、preconditions、steps、expected、script_ref、description |
+| `list_cases()` | 全部预注册元数据：id、name、module、priority、preconditions、steps、expected、script_ref、description、assertion_version、assertion_revision、assertion_fingerprint、engine_semantics_version |
 | `TestEngine(seed=42, device_id="virtual-001")` | 创建本地监控实例 |
 | `engine.get_vehicle_state(advance=True)` | 遥测结构；默认推进一虚拟秒。false 时仅取快照 |
 | `engine.tick(count=1)` | 推进指定虚拟秒数（1..600） |
@@ -81,7 +81,7 @@ with TestEngine(seed=42, device_id="virtual-001") as engine:
 | `engine.get_faults()` | 已配置故障映射 |
 | `engine.clear_faults()` | 清除模拟故障、恢复本地状态 |
 | `engine.reset()` | 重置监控实例状态、种子、时钟和历史 |
-| `engine.run(case_ids, run_id=None, on_event=None, *, case_delay_s=0.0, timeout_s=None, case_timeout_s=10.0)` | 同步执行，返回摘要；仅接受注册 ID；同实例不允许并发 run |
+| `engine.run(case_ids, run_id=None, on_event=None, *, case_delay_s=0.0, timeout_s=None, case_timeout_s=10.0, expected_revisions=None)` | 同步执行，返回摘要；仅接受注册 ID；可校验任务快照中的已锁定断言版本；同实例不允许并发 run |
 | `await engine.run_async(...)` | asyncio 线程桥接；避免阻塞调用者事件循环；取消为协作式 |
 | `engine.status / engine.latest_run` | 当前状态与最近摘要的复制值 |
 | `engine.get_run(run_id=None)` / `get_results(run_id=None)` / `get_logs(run_id=None)` | 查询最近任务及结果/日志；持久化历史由后端管理 |
@@ -106,6 +106,46 @@ with TestEngine(seed=42, device_id="virtual-001") as engine:
   "error_message": "实际观察值与注册断言预期不一致"
 }
 ```
+
+### v0.2：断言快照与复测证据
+
+每个注册脚本在目录和结果中均提供一致的身份字段：
+
+| 字段 | 含义 |
+|---|---|
+| `script_ref` | 注册脚本的稳定 ID，不是可编辑业务用例 ID |
+| `assertion_version` | 人工维护的断言版本，例如 "1" |
+| `engine_semantics_version` | 模拟器语义版本，例如 "1" |
+| `assertion_revision` | 64 位小写 SHA-256，用于快照与比较 |
+| `assertion_fingerprint` | assertion_revision 的同值别名 |
+
+revision 由版本化规范、注册脚本 ID、注册期望值（保留 JSON 类型）、实际观察函数 AST（排除注册装饰器和文档字符串）、模拟器/状态/故障校验/DBC 代码和定义的语义指纹，以及断言判定规则版本组成。代码的行号、路径、空白、换行、显示名称、说明、优先级、运行 ID、设备 ID、随机种子和故障配置不进入断言身份。摘要另有 `planned_assertions`、`seed`、`device_id`、`fault_config`，供业务层保留测试条件；不同故障条件仍可用于判断**同一断言**在故障清除后是否真正通过，报告须注明条件差异。版本不是签名，也不意味着不同运行环境的结果必然等价。
+
+建立任务时，应保存业务用例 ID、`script_ref`、`assertion_revision` 及当时快照。重试须沿用原脚本版本；若版本已经不可用，拒绝执行或明确创建新版本任务，不得自动替换执行定义：
+
+```python
+from engine import TestEngine, list_cases
+catalog = {case["script_ref"]: case for case in list_cases()}
+pinned = {"CAB-BT-001": catalog["CAB-BT-001"]["assertion_revision"]}
+with TestEngine() as runner:
+    runner.inject_fault("bluetooth_timeout")
+    before = runner.run(["CAB-BT-001"], expected_revisions=pinned)
+    runner.clear_faults()
+    after = runner.run(["CAB-BT-001"], expected_revisions=pinned)
+    assert before["results"][0]["status"] == "failed"
+    assert after["results"][0]["status"] == "passed"
+    assert before["results"][0]["assertion_revision"] == after["results"][0]["assertion_revision"]
+```
+
+`expected_revisions` 非空参数须完整覆盖本次选择的注册 ID，任何缺少、额外或不匹配的版本都会在运行前触发 ValueError；不会执行不同定义的脚本。历史无版本证据的数据应保守标为不可比，不能用现有目录版本追填为历史真实断言。维护者修改断言预期/行为时应递增 assertion_version，修改模拟/判定逻辑时更新相应语义版本；自动摘要同时会识别源码与 DBC 的变化。当前实现需交付源码和 DBC，进程启动后代码视作不变，发版时需重启，不支持只发布 pyc 或热改代码。Python 3.12 为验证目标；源码摘要不负责证明第三方依赖版本或机器环境相同。
+
+每个结果进一步包含：
+
+- `execution_started`：已进入测试观察函数（取消发生在准备阶段时为 false）。
+- `assertion_completed`：仅有效 passed/failed 结果为 true。
+- `outcome_kind`：assertion / cancelled / infrastructure_error。即便取消或超时发生在实际观察后，仍不构成有效断言。
+
+因此只有同业务用例、可比的同脚本同断言 revision，且明确 failed → passed，才可计为修复；passed → failed 才可计为回归。cancelled、基础设施 error、未执行和不同版本均不能伪装成失败、通过或修复。Allure 结果历史分组也按 assertion_revision 区分版本。
 
 ## 4. 故障场景
 
@@ -132,6 +172,7 @@ python -m engine run BAT-TEMP-001 --fault-config '{"battery_overheat":{"temperat
 - `engine/simulator.py`：固定虚拟时钟、信号、故障、CAN、历史
 - `engine/data/virtual_vehicle.dbc`：原创教学 DBC
 - `engine/cases.py`：注册目录、独立期望、实际观测
+- `engine/identity.py`：版本化断言身份与模拟语义指纹
 - `engine/runner.py`：生命周期/断言/日志/进度/结果、取消和超时
 - `engine/report.py`：Allure 2 结果转换
 - `engine/__main__.py`：CLI

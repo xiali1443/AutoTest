@@ -33,7 +33,7 @@ def create_app(settings:Settings|None=None):
         finally:
             scheduler.stop();db.engine.dispose()
 
-    app=FastAPI(title="AutoTest 智能汽车软件自动化测试平台",version="0.1.0",description="所有车辆、ECU、报文及故障均在本地虚拟环境内模拟。",lifespan=lifespan)
+    app=FastAPI(title="AutoTest 智能汽车软件自动化测试平台",version="0.2.0",description="所有车辆、ECU、报文及故障均在本地虚拟环境内模拟。",lifespan=lifespan)
     cfg=settings or Settings.from_env()
     app.add_middleware(CORSMiddleware,allow_origins=list(cfg.cors_origins),allow_credentials=False,allow_methods=["GET","POST","PATCH","DELETE","OPTIONS"],allow_headers=["Authorization","Content-Type","Idempotency-Key"])
     app.include_router(router,prefix="/api/v1")

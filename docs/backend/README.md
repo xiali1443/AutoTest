@@ -89,3 +89,16 @@ WS: `ws://localhost:8000/api/v1/ws?token=TOKEN&run_id=...`；断线重连时读�
 - 测试输出存在 FastAPI/Starlette 与 pytest/anyio 上游弃用警告，不影响成功结果。
 
 尚未完成/未验证：生产级身份安全（限流、MFA、刷新/吊销令牌、审计防篡改）、独立执行客户端、分布式 MySQL/Redis/Celery 运行实测、数据库备份/高可用、设备预约并发排他、软件版本实体与运行版本快照（当前项目有版本列表、可对比两次实际运行）、自定义复杂故障参数 UI、真实硬件。这个作品不应公开部署演示凭据或被当成汽车安全认证工具。
+
+## v0.2 QA 返工：执行证据与数据完整性
+
+- 新任务将业务用例版本、注册脚本、引擎独立断言的 revision/expected 写入不可变执行快照；结果记录同一身份。执行前和执行器结果均验证绑定，不允许把元数据里的 expected 当实际断言。
+- `POST /runs/{id}/retry` 固定原运行快照、采用当前设备故障；已不可用的原断言版本返回 409。显式 `POST /runs/{id}/retry-latest` 才读取最新用例版本。对比只在同业务用例且注册脚本、断言 revision 彼此一致的结果上统计 failed→passed 为 fixed、passed→failed 为 regression。取消、错误、未执行、新增、移除、不可比单列；故障列表不同记录条件变化，不阻止相同断言的复测。
+- 缺陷复测候选必须关联原失败断言的业务用例及断言版本，并为其之后完成的有效断言；无关运行、旧版缺失指纹、错误/取消均不能冒充有效复测。有效失败复测可登记但不能单独证明解决。人工解决必须记录理由、操作者和时间；审计中保留方法与关联证据，重新打开不删除审计。
+- 调度先按条件过滤到期且设备可用的任务（排除其他用户有效预约），再按创建时间与 ID 排序及 LIMIT。锁竞争仍使用原子条件更新。
+- 报告 canonical 口径：planned=计划，executed=已记录结果（包含取消及错误），asserted=passed+failed，pass_rate=passed/asserted，缺少有效断言时 null；completion_rate=executed/planned，not_run=planned-executed。API JSON 顶层与 summary 同口径，HTML/CSV/XLSX 同步。报告中分列取消、错误及未执行。
+- 用例导出新增 `autotest_encoding=json-v2`，expected/steps 使用 JSON 单元格编码（保持 null/布尔/数字/列表/字典/普通字符串），对公式前缀及原生单引号采用可逆转义。无编码标记的旧导入继续支持，但不猜测 expected 的字符串类型。请勿修改编码标记后重新导入。
+- Idempotency-Key 根据请求原始语义指纹（faults 省略/null 表示继承，显式空数组表示无故障）判重；重放在读取当前设备状态前返回原任务。旧版未保存指纹，无法验证的历史幂等键返回 409。
+- Alembic revision `8af02c11b202` 迁移新增证据字段，旧历史不补造 revision 指纹；旧已解决/关闭缺陷标记 legacy_unverified。应用启动自动执行到 head；对表/列集合完全匹配 v0.1、无迁移版本表的快速演示库自动 stamp v0.1 再升级。未知未版本化库拒绝启动，先备份并检查。遗留 queued 快照没有 revision 时不会执行未验证断言，而变为 error；遗留历史原快照重试要求显式最新版本入口。
+
+本版本仅适用于本地虚拟测试；数据库迁移与 QA 验收结果以实际运行报告为准。请勿将模拟结果用于车载安全认证；MySQL/Celery/Redis 联合部署仍需独立验证。

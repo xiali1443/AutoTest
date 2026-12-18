@@ -84,3 +84,8 @@ pass_rate 百分比 0..100，实际计算；无样本时为 0 或 null，不伪�
 
 ## WebSocket
 `/api/v1/ws?token=<access_token>`。事件 frame: `{type,timestamp,data,run_id?}`。类型 `run.progress` (Run)、`run.log` (Log)、`telemetry` (Telemetry)、`alert`；客户端断线重连后重新请求 REST 当前状态。若支持任务订阅，可传 run_id；若 WS 不可用，前端使用轮询并明确连接状态。
+
+
+## v0.2 QA 修订
+
+REST v1 之前简述与 QA 修订不一致时，以 qa-v0.2.md 为准。 详见 [qa-v0.2.md](qa-v0.2.md)。

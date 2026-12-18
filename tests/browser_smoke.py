@@ -3,46 +3,16 @@ Requires playwright installed in invoking Python and Chromium executable or brow
 Run: python tests/browser_smoke.py
 """
 from __future__ import annotations
-import json
 import os
 from pathlib import Path
 import shutil
-import socket
-import subprocess
 import tempfile
 import time
-from urllib.request import urlopen
+from urllib.parse import urlsplit
+from loopback_process import free_port, start_api, wait_ready, launch, stop_process, cleanup_temp
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-def ready(url, process, log, timeout=45):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end and process.poll() is None:
-        try:
-            with urlopen(url, timeout=2) as response:
-                if response.status == 200:
-                    return
-        except Exception:
-            time.sleep(.25)
-    raise RuntimeError(f"Could not start {url}:\n" + log.read_text(errors="replace"))
-
-
-def terminate(proc):
-    if proc and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(8)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
 
 
 def main():
@@ -51,34 +21,35 @@ def main():
     url = f"http://127.0.0.1:{ui_port}"
     venv_py = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     python = os.getenv("AUTOTEST_PYTHON", str(venv_py))
-    npm = "npm.cmd" if os.name == "nt" else "npm"
     backend = frontend = None
-    with tempfile.TemporaryDirectory(prefix="autotest-browser-") as tmp:
-        tmp = Path(tmp)
+    work=tempfile.TemporaryDirectory(prefix="autotest-browser-")
+    try:
+        tmp=Path(work.name)
         backend_log = tmp / "api.log"
         web_log = tmp / "web.log"
+        stop_file=tmp/"api-stop.flag"
         env = {**os.environ, "AUTOTEST_DEMO": "1", "ENGINE_MODE": "real", "QUEUE_MODE":"local",
-               "DATABASE_URL": f"sqlite:///{tmp / 'demo.sqlite3'}", "CASE_DELAY_S":"0.08",
+               "DATABASE_URL": f"sqlite:///{tmp / 'demo.sqlite3'}", "CASE_DELAY_S":"0.55",
                "PYTHONPATH": os.pathsep.join([str(ROOT / "backend"),str(ROOT)]),
                "JWT_SECRET":"autotest-local-browser-smoke-key", "CORS_ORIGINS":url}
         try:
-            with backend_log.open("wb") as fp:
-                backend = subprocess.Popen([python,"-B","-m","uvicorn","app.main:app",
-                                            "--host","127.0.0.1","--port",str(api_port),"--log-level","warning","--no-access-log"],
-                                           cwd=ROOT, env=env, stdout=fp, stderr=subprocess.STDOUT)
-            ready(base+"/health",backend,backend_log)
-            with web_log.open("wb") as fp:
-                # Run the local Vite CLI directly so process cleanup doesn't leave an npm child.
-                node = shutil.which("node")
-                frontend = subprocess.Popen([node, str(ROOT/"frontend/node_modules/vite/bin/vite.js"),
-                                             "--host","127.0.0.1","--port",str(ui_port),"--strictPort"],
-                                            cwd=ROOT/"frontend", env={**os.environ, "VITE_PROXY_TARGET":f"http://127.0.0.1:{api_port}","VITE_DATA_MODE":"real"},
-                                            stdout=fp,stderr=subprocess.STDOUT)
-            ready(url,frontend,web_log)
+            backend=start_api(python,api_port,env,backend_log,stop_file)
+            wait_ready(base+"/health",backend,backend_log)
+            node=shutil.which("node")
+            if not node:raise RuntimeError("Node.js not found")
+            frontend=launch([node,str(ROOT/"frontend/node_modules/vite/bin/vite.js"),"--host","127.0.0.1","--port",str(ui_port),"--strictPort"],ROOT/"frontend",{**os.environ,"VITE_PROXY_TARGET":f"http://127.0.0.1:{api_port}","VITE_DATA_MODE":"real"},web_log)
+            wait_ready(url,frontend,web_log)
             with sync_playwright() as p:
                 executable = os.getenv("CHROMIUM_PATH") or shutil.which("chromium") or shutil.which("google-chrome")
-                browser = p.chromium.launch(executable_path=executable,headless=True,args=["--no-sandbox"])
-                page = browser.new_page(viewport={"width":1440,"height":1050}, device_scale_factor=1, accept_downloads=True)
+                browser = p.chromium.launch(executable_path=executable,headless=True,
+                    args=["--no-sandbox","--disable-background-networking","--disable-component-update",
+                          "--disable-domain-reliability","--disable-sync","--disable-breakpad","--disable-crash-reporter",
+                          "--disable-client-side-phishing-detection","--no-first-run","--no-pings","--disable-quic",
+                          "--metrics-recording-only","--proxy-server=http://127.0.0.1:1","--proxy-bypass-list=127.0.0.1",
+                          "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+
+                page=browser.new_page(viewport={"width":1440,"height":1050},device_scale_factor=1,accept_downloads=True,service_workers="block")
+                page.route("**/*",lambda route:route.continue_() if urlsplit(route.request.url).hostname=="127.0.0.1" else route.abort())
                 page.set_default_timeout(12000)
                 errors=[]
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -103,7 +74,7 @@ def main():
                     page.wait_for_timeout(4500)  # let multiple actual WS trend samples arrive
                     page.screenshot(path=shot,full_page=True)
                 page.get_by_role("link",name="测试任务",exact=True).click()
-                expect(page.get_by_role("button",name="创建任务")).to_be_visible(timeout=12000)
+                expect(page.get_by_role("button",name="创建任务")).to_be_enabled(timeout=12000)
                 page.get_by_role("button",name="创建任务").click()
                 page.get_by_placeholder("示例：座舱蓝牙回归验证").fill("Browser smoke normal run")
                 page.get_by_role("dialog", name="创建测试任务").locator(".el-form-item").filter(has_text="选择测试用例").locator(".el-select").click()
@@ -119,12 +90,44 @@ def main():
                 expect(page.get_by_role("button",name="查看报告")).to_be_visible(timeout=12000)
                 page.get_by_role("button",name="查看报告").click()
                 expect(page.get_by_text(case["name"],exact=True).first).to_be_visible(timeout=12000)
+                # QA E: create a real four-case run, cancel during second case,
+                # and compare the same canonical JSON metrics with rendered UI.
+                auth={"Authorization":"Bearer "+page.evaluate("localStorage.getItem('autotest-token')")}
+                create=page.request.post(url+"/api/v1/runs",headers=auth,data={"name":"QA partial cancellation","device_id":"virtual-01","case_ids":["CAB-BT-001","CAB-VOL-001","CAB-BT-003","CAB-BT-004"],"faults":[]})
+                assert create.status==201,create.text()
+                rid=create.json()["id"]
+                end=time.monotonic()+15
+                while time.monotonic()<end:
+                    state=page.request.get(url+"/api/v1/runs/"+rid,headers=auth).json()
+                    if state["passed"]==1:break
+                    time.sleep(.02)
+                assert state["passed"]==1,state
+                time.sleep(.10)
+                cancel=page.request.post(url+"/api/v1/runs/"+rid+"/cancel",headers=auth)
+                assert cancel.ok,cancel.text()
+                end=time.monotonic()+15
+                while time.monotonic()<end:
+                    state=page.request.get(url+"/api/v1/runs/"+rid,headers=auth).json()
+                    if state["status"]=="cancelled":break
+                    time.sleep(.03)
+                assert state["status"]=="cancelled",state
+                report=page.request.get(url+"/api/v1/runs/"+rid+"/report?format=json",headers=auth).json()
+                expected={"planned":4,"executed":2,"asserted":1,"passed":1,"failed":0,"cancelled":1,"error":0,"not_run":2,"pass_rate":100.0,"completion_rate":50.0}
+                assert {k:report[k] for k in expected}==expected,report
+                page.goto(url+"/#/reports?id="+rid)
+                expect(page.get_by_role("heading",name="QA partial cancellation")).to_be_visible()
+                for key,value in {"pass-rate":"100.0%","completion-rate":"50.0%","cancelled":"1","not-run":"2"}.items():
+                    expect(page.get_by_test_id(key)).to_have_text(value)
+                report_shot=os.getenv("AUTOTEST_REPORT_SCREENSHOT")
+                if report_shot:page.screenshot(path=report_shot,full_page=True)
+                print("PASS: partial cancellation browser/JSON metrics match, pass_rate=100%, completion_rate=50%, cancelled=1, not_run=2.")
                 assert not errors, errors
                 browser.close()
                 print("PASS: browser login, registered catalog, live WS telemetry + CAN, real run submission, report; no uncaught page errors.")
         finally:
-            terminate(frontend)
-            terminate(backend)
+            try:stop_process(frontend,port=ui_port)
+            finally:stop_process(backend,port=api_port,stop_file=stop_file)
+    finally:cleanup_temp(work)
 
 
 if __name__ == "__main__":

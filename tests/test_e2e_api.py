@@ -8,25 +8,18 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import socket
-import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import Request
 from urllib.parse import quote
 from websockets.sync.client import connect
+from loopback_process import free_port, start_api, wait_ready, stop_process, cleanup_temp, OPENER
 
 ROOT = Path(__file__).resolve().parents[1]
 TERMINAL = {"passed", "failed", "cancelled", "error"}
-
-
-def available_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def items(payload):
@@ -39,11 +32,14 @@ class EndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory(prefix="autotest-e2e-")
-        cls.addClassCleanup(cls.work.cleanup)
+        cls.addClassCleanup(cleanup_temp, cls.work)
         cls.tmp = Path(cls.work.name)
-        cls.port = available_port()
+        cls.port = free_port()
         cls.base = f"http://127.0.0.1:{cls.port}/api/v1"
         cls.db = cls.tmp / "smoke.sqlite3"
+        cls.stop_file = cls.tmp / "stop.flag"
+        cls.log = cls.tmp / "server.log"
+        cls.process = None
         cls.env = {**os.environ, "AUTOTEST_DEMO": "1", "ENGINE_MODE": "real",
                    "QUEUE_MODE": "local", "CASE_DELAY_S": "0.01",
                    "DATABASE_URL": f"sqlite:///{cls.db}",
@@ -55,36 +51,18 @@ class EndToEnd(unittest.TestCase):
 
     @classmethod
     def start_server(cls):
-        cls.log = (cls.tmp / "server.log").open("ab")
-        cls.process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
-             "--port", str(cls.port), "--log-level", "warning", "--no-access-log"], cwd=ROOT, env=cls.env, stdout=cls.log, stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + 35
-        while time.monotonic() < deadline:
-            if cls.process.poll() is not None:
-                break
-            try:
-                with urlopen(cls.base + "/health", timeout=1) as response:
-                    if response.status == 200:
-                        return
-            except (HTTPError, URLError, TimeoutError):
-                time.sleep(.2)
-        cls.stop_server()
-        raise RuntimeError("API startup failed:\n" + (cls.tmp / "server.log").read_text(errors="replace"))
+        cls.process = start_api(sys.executable, cls.port, cls.env, cls.log, cls.stop_file)
+        try:
+            wait_ready(cls.base + "/health", cls.process, cls.log)
+        except BaseException:
+            cls.stop_server()
+            raise
 
     @classmethod
     def stop_server(cls):
-        process = getattr(cls, "process", None)
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        log = getattr(cls, "log", None)
-        if log and not log.closed:
-            log.close()
+        if cls.process is not None:
+            stop_process(cls.process, port=cls.port, stop_file=cls.stop_file)
+            cls.process = None
 
     def request(self, path, method="GET", body=None, allowed=(200,), auth=True, raw=False):
         headers = {"Content-Type": "application/json"}
@@ -93,7 +71,7 @@ class EndToEnd(unittest.TestCase):
         req = Request(self.base + path, data=None if body is None else json.dumps(body).encode(),
                       method=method, headers=headers)
         try:
-            with urlopen(req, timeout=10) as response:
+            with OPENER.open(req, timeout=10) as response:
                 code, contents = response.status, response.read()
         except HTTPError as exc:
             code, contents = exc.code, exc.read()
@@ -179,7 +157,7 @@ class EndToEnd(unittest.TestCase):
         dashboard = self.request("/dashboard")
         self.assertEqual(dashboard["total_runs"], 3)
         self.assertAlmostEqual(dashboard["pass_rate"], 66.67, places=2)
-        with connect(f"ws://127.0.0.1:{self.port}/api/v1/ws?token={quote(self.token)}", open_timeout=5) as ws:
+        with connect(f"ws://127.0.0.1:{self.port}/api/v1/ws?token={quote(self.token)}", open_timeout=5, proxy=None) as ws:
             kinds = set()
             until = time.monotonic() + 5
             while time.monotonic() < until and not {"telemetry", "run.progress"}.issubset(kinds):

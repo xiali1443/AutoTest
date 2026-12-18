@@ -94,6 +94,7 @@ class Run(Base):
     timeout_s: Mapped[int] = mapped_column(Integer, default=120)
     retry_of: Mapped[str|None] = mapped_column(ForeignKey("runs.id"), nullable=True)
     idempotency_key: Mapped[str|None] = mapped_column(String(120), nullable=True)
+    request_fingerprint: Mapped[str|None] = mapped_column(String(64), nullable=True)
     __table_args__ = (UniqueConstraint("creator_id", "idempotency_key", name="uq_run_creator_idempotency"),)
 
 class Result(Base):
@@ -104,6 +105,9 @@ class Result(Base):
     case_name: Mapped[str] = mapped_column(String(180))
     module: Mapped[str] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(24))
+    script_ref: Mapped[str|None] = mapped_column(String(100), nullable=True)
+    assertion_revision: Mapped[str|None] = mapped_column(String(64), nullable=True)
+    case_version: Mapped[int|None] = mapped_column(Integer, nullable=True)
     expected: Mapped[Any] = mapped_column(JSON)
     actual: Mapped[Any] = mapped_column(JSON)
     error_message: Mapped[str|None] = mapped_column(Text, nullable=True)
@@ -133,6 +137,10 @@ class Defect(Base):
     case_id: Mapped[str|None] = mapped_column(String(64), nullable=True)
     description: Mapped[str] = mapped_column(Text, default="")
     retest_run_ids: Mapped[list] = mapped_column(JSON, default=list)
+    resolution_method: Mapped[str|None] = mapped_column(String(24), nullable=True)
+    resolution_reason: Mapped[str|None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[str|None] = mapped_column(String(64), nullable=True)
+    resolved_at: Mapped[str|None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40))
     updated_at: Mapped[str] = mapped_column(String(40))
 

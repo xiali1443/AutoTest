@@ -20,3 +20,8 @@ engine.clear_faults()
 - get_vehicle_state 返回 Telemetry（可由后端附加设备 ID），速度、电池等由虚拟状态变化驱动。
 - inject_fault(name, config=None), clear_faults(), reset() 等用于本地模拟故障。故障测试预期检测成功可以通过，正常功能断言与实际值不一致才失败。
 - 时间和日志均 UTC；环境为虚拟模拟，DBC ID 为教学示例。虚拟 CAN 通道只在本进程/本地测试环境内，绝不使用真实 ECU 或物理总线。
+
+
+## v0.2 QA 修订
+
+注册目录及结果增加断言语义身份，与执行快照契约一致。 详见 [qa-v0.2.md](qa-v0.2.md)。
