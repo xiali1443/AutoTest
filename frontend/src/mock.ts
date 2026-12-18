@@ -23,7 +23,9 @@ function fail(m:string):never{throw new Error(m)}
 function snapshot(c:TestCase):CaseSnapshot{return {...JSON.parse(JSON.stringify(c)),assertion_revision:'mock-assertion-v1'}}
 function makeResult(r:MockRun,c:CaseSnapshot,status?:string):RunResult {
  const bad=isFailed(c,r.faults||[]),resultStatus=status||(bad?'failed':'passed')
- return{run_id:r.id,case_id:String(c.id??c.case_id),case_name:c.name||String(c.id),module:String(c.module||'—'),status:resultStatus,expected:c.expected??'—',actual:resultStatus==='cancelled'?null:bad?'MOCK：未取得预期反馈':c.expected??'—',error_message:resultStatus==='cancelled'?'MOCK：执行取消':bad?'MOCK 演示断言失败':null,duration_ms:resultStatus==='cancelled'?0:1400,logs:['MOCK 数据，非真实引擎执行']}
+ const index=r.case_snapshots?.findIndex(x=>x.id===c.id)??0,start=Date.parse(r.started_at||r.created_at)+1000+Math.max(0,index)*1400
+ const finished=resultStatus==='cancelled'?now():new Date(start+1400).toISOString()
+ return{run_id:r.id,case_id:String(c.id??c.case_id),case_name:c.name||String(c.id),module:String(c.module||'—'),status:resultStatus,expected:c.expected===undefined?'—':c.expected,actual:resultStatus==='cancelled'?null:bad?'MOCK：未取得预期反馈':c.expected===undefined?'—':c.expected,error_message:resultStatus==='cancelled'?'MOCK：执行取消':bad?'MOCK 演示断言失败':null,duration_ms:resultStatus==='cancelled'?0:1400,started_at:new Date(start).toISOString(),finished_at:finished,logs:['MOCK 数据，非真实引擎执行']}
 }
 function active(s:Store):Store{
  let changed=false
@@ -68,11 +70,15 @@ function compareMock(left:MockRun,right:MockRun):Comparison{
 }
 function eligible(s:Store,d:Defect):RetestCandidate[]{
  const baseline=s.runs.find(r=>r.id===d.run_id)
- if(!baseline||!d.case_id||baseline.result_records?.find(x=>x.case_id===d.case_id)?.status!=='failed')return[]
- return s.runs.filter(r=>r.id!==baseline.id&&!['queued','running'].includes(r.status)&&r.created_at>=baseline.created_at).flatMap(r=>{
+ const base=baseline?.result_records?.find(x=>x.case_id===d.case_id)
+ if(!baseline||!d.case_id||base?.status!=='failed')return[]
+ const baseTime=base.finished_at??baseline.finished_at??baseline.created_at
+ const rows:RetestCandidate[]=s.runs.filter(r=>r.id!==baseline.id&&['passed','failed'].includes(r.status)&&r.created_at>=baseTime).flatMap(r=>{
  const c=compareMock(baseline,r).items.find(x=>x.case_id===d.case_id)
- return c?.comparable&&['passed','failed'].includes(c.right_status||'')?[{run_id:r.id,run_name:r.name,status:r.status,result_status:c.right_status,created_at:r.created_at,reason:'相同用例、脚本和断言版本',comparable:true}]:[]
- })
+ return c?.comparable&&['passed','failed'].includes(c.right_status||'')?[{run_id:r.id,run_name:r.name,status:r.status,result_status:c.right_status,created_at:r.created_at,finished_at:c.right?.finished_at??r.finished_at,reason:'相同用例、脚本和断言版本',comparable:true}]:[]
+ }).sort((a,b)=>(b.finished_at??b.created_at??'').localeCompare(a.finished_at??a.created_at??'')||b.run_id.localeCompare(a.run_id))
+ const latest=rows[0]
+ return rows.map(c=>({...c,latest:c.run_id===latest?.run_id,eligible_for_resolution:c.run_id===latest?.run_id&&c.result_status==='passed',superseded_by:c.run_id!==latest?.run_id?latest?.run_id:null,reason:c.run_id===latest?.run_id?c.result_status==='passed'?'最新有效断言通过':'最新有效断言失败':'历史可比断言；已有更新执行结果'}))
 }
 function telemetry(t=new Date(), faults=getStore().faults):Telemetry {
  const x=t.getTime()/1000;const speed=Math.max(0,Math.round(48+18*Math.sin(x/11)+6*Math.sin(x/3)));const battery= faults.includes('battery_overheat')?67: Math.round((35+Math.sin(x/8)*3)*10)/10;
@@ -102,7 +108,7 @@ export const mock={
  async patchDefect(id:string,input:Partial<Defect>){const s=active(getStore()),d=s.defects.find(x=>x.id===id)??fail('缺陷不存在'),candidates=eligible(s,d),refs=input.retest_run_ids??d.retest_run_ids??[],status=input.status??d.status
  if(input.retest_run_ids&&refs.some(id=>!candidates.some(c=>c.run_id===id)))fail('复测记录与原断言不可比')
  if(['resolved','closed'].includes(status)){
-  const keep=['resolved','closed'].includes(d.status)&&!!d.resolution_method&&!input.resolution_method&&!input.retest_run_ids
+  const keep=['resolved','closed'].includes(d.status)&&!!d.resolution_method&&!input.resolution_method&&!input.retest_run_ids&&(d.status===status||d.resolution_method==='manual'||candidates.some(c=>refs.includes(c.run_id)&&usablePassedEvidence(c)))
   if(!keep){const method=input.resolution_method??'retest';if(method==='manual'){if(!input.resolution_reason?.trim())fail('人工解决需说明理由')}else if(method!=='retest'||!candidates.some(c=>refs.includes(c.run_id)&&usablePassedEvidence(c)))fail('解决缺陷需要原断言复测通过或明确人工理由');input={...input,resolution_method:method,resolution_reason:method==='manual'?input.resolution_reason?.trim():null,resolved_by:'mock-admin',resolved_at:now()}}
  }else input={...input,resolution_method:null,resolution_reason:null,resolved_by:null,resolved_at:null}
  Object.assign(d,input);save(s);return d},

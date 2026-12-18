@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from threading import Event, Thread, Lock
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, update, delete, or_, exists
 from app.models.entities import Device, Run, Reservation, Result, RunLog, TelemetrySample
@@ -15,15 +16,19 @@ def run_view(r):
     return dict(serialize(r,("snapshots","idempotency_key","request_fingerprint","cancel_requested")),execution_snapshots=r.snapshots)
 
 class Scheduler:
-    def __init__(self,db,adapter,bus,case_delay_s=.2):
+    def __init__(self,db,adapter,bus,case_delay_s=.2,max_workers=4):
         self.db=db; self.adapter=adapter; self.bus=bus
         self.case_delay_s=case_delay_s
+        if not 1<=max_workers<=16: raise ValueError("max_workers must be 1..16")
+        self.max_workers=max_workers
+        self.local_mode=False
         self.stop_event=Event(); self.wakeup=Event()
         self.lock=Lock(); self.active={}
         self.thread=None; self.telemetry_thread=None
         self.monitors={}
         self.monitor_faults={}
     def start(self,local=True):
+        self.local_mode=local
         if local:
             self.recover()
             self.thread=Thread(target=self.loop,name="autotest-queue",daemon=True); self.thread.start()
@@ -32,8 +37,9 @@ class Scheduler:
         self.stop_event.set(); self.wakeup.set()
         with self.lock:
             for engine in self.active.values(): engine.cancel()
+        # Dispatcher waits for every trusted, cooperatively cancelled execution before DB disposal.
         for thread in (self.thread,self.telemetry_thread):
-            if thread: thread.join(timeout=4)
+            if thread: thread.join()
         for monitor in self.monitors.values():
             if hasattr(monitor,"close"): monitor.close()
     def wake(self): self.wakeup.set()
@@ -59,15 +65,30 @@ class Scheduler:
                         d.active_run_id=None; d.status="offline" if "device_offline" in d.faults else "online"
                     s.add(RunLog(run_id=r.id,timestamp=now(),level="error",message="执行器失联，超时回收设备；可重试。"))
     def loop(self):
-        while not self.stop_event.is_set():
-            try:
-                rid=self.claim()
-                if rid: self.execute(rid); continue
-            except Exception:
-                log.exception("scheduler polling failed")
-            self.wakeup.wait(.25); self.wakeup.clear()
+        # The dispatcher is the sole owner of future bookkeeping; execute() owns
+        # independent engines and uses the durable per-device DB lock.
+        futures={}
+        with ThreadPoolExecutor(max_workers=self.max_workers,thread_name_prefix="autotest-run") as pool:
+            while not self.stop_event.is_set():
+                for rid,future in list(futures.items()):
+                    if future.done():
+                        del futures[rid]
+                        try: future.result()
+                        except Exception: log.exception("execution worker terminated: %s",rid)
+                try:
+                    while not self.stop_event.is_set() and len(futures)<self.max_workers:
+                        rid=self.claim()
+                        if not rid: break
+                        future=pool.submit(self.execute,rid)
+                        futures[rid]=future
+                        future.add_done_callback(lambda _f: self.wakeup.set())
+                except Exception:
+                    log.exception("scheduler polling failed")
+                self.wakeup.wait(.15); self.wakeup.clear()
+            # Pool context waits for all submitted jobs. Even a stop racing the
+            # claim/submit boundary executes cancellation and releases its lock.
     def claim(self):
-        self.recover_expired()
+        if not self.local_mode: self.recover_expired()
         with self.db.session() as s:
             ts=now()
             blocked=exists(select(Reservation.id).where(Reservation.device_id==Run.device_id,Reservation.starts_at<=ts,Reservation.ends_at>ts,Reservation.user_id!=Run.creator_id))
@@ -121,10 +142,8 @@ class Scheduler:
                     snap=e.get_vehicle_state()
                     self.persist_telemetry(snap,d["project_id"],did)
                     with self.db.session() as s:
-                        device=s.get(Device,did)
-                        if device and not device.active_run_id:
-                            device.heartbeat_at=now()
-                            device.status="offline" if "device_offline" in device.faults else "online"
+                        # Never overwrite a status/lock changed by a concurrent claim.
+                        s.execute(update(Device).where(Device.id==did,Device.active_run_id.is_(None)).values(heartbeat_at=now()))
                 counter+=1
                 if counter%60==0:
                     with self.db.session() as s:

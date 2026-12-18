@@ -2,7 +2,7 @@
 
 ## 运行
 
-Python 3.12，FastAPI + SQLAlchemy 2.0 + Pydantic + JWT。默认 SQLite 持久化数据库，不依赖 Redis/MySQL，任务由单个进程内的工作线程异步执行。车辆、DBC、故障均为虚拟教学数据；真实模式指调用实际本仓库仿真引擎，而非真实车辆。
+Python 3.12，FastAPI + SQLAlchemy 2.0 + Pydantic + JWT。默认 SQLite 持久化数据库，不依赖 Redis/MySQL，任务由单进程内有界工作线程池异步执行。车辆、DBC、故障均为虚拟教学数据；真实模式指调用实际本仓库仿真引擎，而非真实车辆。
 
 在仓库根目录执行：
 
@@ -46,7 +46,7 @@ MySQL 8：设置 `DATABASE_URL=mysql+pymysql://USER:PASSWORD@HOST:3306/autotest?
 - 数据库条件更新原子占用每辆设备并将 queued 改为 running；同一设备不能同时处理多个测试任务。可通过 scheduled_at 指定 UTC 执行时刻、timeout_s 限制任务时长、Idempotency-Key 防止重复创建。
 - 独立 TestEngine 执行注册 ID，不执行 Python/Shell 字符串。按业务 Case.id 关联结果，预期/实际取自真实引擎断言而非业务元数据。每条结果、日志及进度持久化，取消通过协作式 cancel()；正常、失败、取消、error 终态释放设备锁。
 - 独立监控引擎约每秒推进虚拟时间并持久化遥测，不扰动正在执行的断言；任务期保存实际执行引擎的样本。
-- 一个本地工作线程保证单进程队列的行为；不要在 QUEUE_MODE=local 下启动多个 Uvicorn worker。API 重启后 queued 保留；既有 running 转 error、锁释放，允许重试。
+- 本地有界工作线程池保证单进程队列的行为；不要在 QUEUE_MODE=local 下启动多个 Uvicorn worker。API 重启后 queued 保留；既有 running 转 error、锁释放，允许重试。
 - 可选 QUEUE_MODE=celery：Redis broker + Celery worker / beat，数据库仍是真实状态源，设备条件更新负责资源锁。Celery beat 每秒检查到期任务，超过 timeout_s + 30s 的失联任务被标为 error、释放设备。WS 轮询数据库，因此可以读取跨 worker 的结果。使用以下命令分别启动 worker 与 beat：
 
 ```bash
@@ -102,3 +102,9 @@ WS: `ws://localhost:8000/api/v1/ws?token=TOKEN&run_id=...`；断线重连时读�
 - Alembic revision `8af02c11b202` 迁移新增证据字段，旧历史不补造 revision 指纹；旧已解决/关闭缺陷标记 legacy_unverified。应用启动自动执行到 head；对表/列集合完全匹配 v0.1、无迁移版本表的快速演示库自动 stamp v0.1 再升级。未知未版本化库拒绝启动，先备份并检查。遗留 queued 快照没有 revision 时不会执行未验证断言，而变为 error；遗留历史原快照重试要求显式最新版本入口。
 
 本版本仅适用于本地虚拟测试；数据库迁移与 QA 验收结果以实际运行报告为准。请勿将模拟结果用于车载安全认证；MySQL/Celery/Redis 联合部署仍需独立验证。
+
+## v0.3 QA 返工：最新证据、虚拟设备并发与 JSON 完整性
+
+- 缺陷证据按关联用例断言完成时刻（`finished_at`）排序，不按用户选中顺序或新建任务时刻排序。只有全部最新、可比、已完成的证据同为通过，且选择包含至少一项最新通过时，才允许复测解决。旧通过与新失败同时选中或仅选择旧通过均拒绝；同完成时刻存在冲突也拒绝。候选接口返回 `latest`、`eligible_for_resolution`、`superseded_by`、`finished_at`，历史候选仍保留。人工解决须显式 `resolution_method=manual` 并填写理由，不能冒充复测通过。
+- 本地调度单进程改为有界线程池，默认 4 个并发执行器，可用 `AUTOTEST_LOCAL_WORKERS=1..16` 配置。每个不同设备使用独占数据库资源锁、独立仿真实例；同一设备仍按到期/到达顺序互斥。关闭时取消所有活动任务并等待已提交线程退出；不让本地过期回收与活跃工作线程争抢相同设备锁。重启保留 queued，恢复未结束任务及锁；SQLite WAL 持久化。Celery/MySQL/Redis 分布式模式仍需独立实测。
+- API 及导入拒绝非有限 JSON 数值（NaN、Infinity、-Infinity 或溢出指数），包含嵌套值。返回 422，不回显不可序列化的原始输入；不会落库。合法 JSON null 和普通文本 "NaN" 仍保留原类型。

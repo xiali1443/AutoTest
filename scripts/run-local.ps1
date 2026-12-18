@@ -1,21 +1,20 @@
+[CmdletBinding()]
+param(
+    [ValidateRange(1,65535)][int]$ApiPort = 8000,
+    [ValidateRange(1,65535)][int]$WebPort = 5173,
+    [switch]$SmokeTest
+)
+
 $ErrorActionPreference = "Stop"
-$root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-Set-Location $root
-$python = Join-Path $root ".venv/Scripts/python.exe"
-if (!(Test-Path $python) -or !(Test-Path (Join-Path $root "frontend/node_modules"))) { throw "请先运行 .\scripts\bootstrap.ps1" }
-$env:PYTHONPATH = "$root\backend;$root"
-if (!$env:AUTOTEST_DEMO) { $env:AUTOTEST_DEMO = "1" }
-if (!$env:ENGINE_MODE) { $env:ENGINE_MODE = "real" }
-if (!$env:QUEUE_MODE) { $env:QUEUE_MODE = "local" }
-if (!$env:VITE_PROXY_TARGET) { $env:VITE_PROXY_TARGET = "http://127.0.0.1:8000" }
-$server = $null
-$web = $null
-try {
-    $server = Start-Process -FilePath $python -ArgumentList @("-m","uvicorn","app.main:app","--host","127.0.0.1","--port","8000","--log-level","warning","--no-access-log") -WorkingDirectory $root -PassThru
-    $web = Start-Process -FilePath "cmd.exe" -ArgumentList @("/k","npm.cmd run dev -- --host 127.0.0.1 --port 5173") -WorkingDirectory (Join-Path $root "frontend") -PassThru
-    Write-Host "访问 http://localhost:5173；API: http://localhost:8000/docs。按 Enter 停止服务。"
-    Read-Host | Out-Null
-} finally {
-    if ($web -and !$web.HasExited) { & taskkill /PID $web.Id /T /F | Out-Null }
-    if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id }
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+$python = Join-Path $root ".venv\Scripts\python.exe"
+if (!(Test-Path -LiteralPath $python -PathType Leaf) -or
+    !(Test-Path -LiteralPath (Join-Path $root "frontend\node_modules\vite\bin\vite.js") -PathType Leaf)) {
+    throw "请先运行 .\scripts\bootstrap.ps1。"
 }
+if ($ApiPort -eq $WebPort) { throw "API 端口和前端端口必须不同。" }
+Set-Location -LiteralPath $root
+$argsList = @("-B", (Join-Path $PSScriptRoot "run_local.py"), "--api-port", "$ApiPort", "--web-port", "$WebPort")
+if ($SmokeTest) { $argsList += "--smoke" }
+& $python @argsList
+if ($LASTEXITCODE -ne 0) { throw "AutoTest 启动或关闭失败（退出码 $LASTEXITCODE）。请查看上方诊断。" }

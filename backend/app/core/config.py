@@ -14,6 +14,7 @@ class Settings:
     cors_origins: tuple[str, ...]
     queue_mode: str
     case_delay_s: float
+    local_workers: int = 4
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -32,6 +33,8 @@ class Settings:
             raise RuntimeError("Invalid ENGINE_MODE or QUEUE_MODE")
         if not demo and mode == "mock":
             raise RuntimeError("Mock is demo-only")
+        workers=int(os.getenv("AUTOTEST_LOCAL_WORKERS","4"))
+        if not 1<=workers<=16: raise RuntimeError("AUTOTEST_LOCAL_WORKERS must be 1..16")
         return cls(url, secret, demo, mode,
                    tuple(x.strip() for x in os.getenv("CORS_ORIGINS","http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000").split(",") if x.strip()),
-                   queue, float(os.getenv("CASE_DELAY_S", "0.2")))
+                   queue, float(os.getenv("CASE_DELAY_S", "0.2")),workers)

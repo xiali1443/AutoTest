@@ -7,7 +7,15 @@ export function summarizeMock(run:Run,results:RunResult[]):ReportSummary{
  const passed=count('passed'),failed=count('failed'),cancelled=count('cancelled'),error=count('error'),planned=run.total,executed=passed+failed+cancelled+error,asserted=passed+failed
  return {mode:'MOCK',simulated:true,run,results,planned,executed,asserted,passed,failed,cancelled,error,not_run:Math.max(0,planned-executed),pass_rate:asserted?Math.round(passed/asserted*10000)/100:null,completion_rate:planned?Math.round(executed/planned*10000)/100:0,duration_ms:results.reduce((sum,x)=>sum+(x.duration_ms||0),0)}
 }
-export function usablePassedEvidence(c:RetestCandidate){return c.comparable!==false&&(c.result_status??c.status)==='passed'}
+export function usablePassedEvidence(c:RetestCandidate){return c.comparable!==false&&c.eligible_for_resolution===true&&(c.result_status??c.status)==='passed'}
+/** A historical pass is useful context, but superseded passes must not be newly selected as a resolution. */
+export function blockedRetestCandidate(c:RetestCandidate){return (c.result_status??c.status)==='passed'&&!usablePassedEvidence(c)}
+export function candidateEvidenceLabel(c:RetestCandidate){
+ if(usablePassedEvidence(c))return '有效复测通过'
+ if(blockedRetestCandidate(c))return c.superseded_by?'历史通过（已被后续断言覆盖）':'历史通过（不可作为当前解决依据）'
+ return '相关用例失败'
+}
+
 const labels:Record<string,string>={fixed:'已修复',regression:'回归',unchanged:'断言结果未变',changed:'状态变化',not_comparable:'不可比',incomparable:'不可比',added:'新增用例',removed:'移除用例',cancelled:'涉及取消',error:'涉及执行异常',not_run:'涉及未执行'}
 export const comparisonLabel=(s:string)=>labels[s]||s
 export function comparisonTag(s:string):'success'|'danger'|'warning'|'info'{return s==='fixed'?'success':s==='regression'?'danger':['not_comparable','incomparable','cancelled','error','not_run'].includes(s)?'warning':'info'}

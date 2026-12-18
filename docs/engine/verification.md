@@ -57,3 +57,24 @@ Pytest 包含 41 个参数化真实断言、独立虚拟 CAN 通道、固定种�
 经用户授权，将云端引擎返工的七个文件恢复到独立 Windows AutoTest v0.2 项目。Windows Python 3.12.8、python-can 4.6.1、cantools 46.0.0、Pytest 9.2.0，真实执行 `python -m pytest engine/tests -q --tb=short -p no:cacheprovider`（独立临时目录）：**71 passed in 1.06s，退出码 0**。另一轮 Python API 直接验证：41/41 基准断言全部通过；注入蓝牙超时，CAB-BT-001 失败（true 对 false）、CAB-BT-004 检测通过；清除故障后 CAB-BT-001 通过，实际 revision 与上述 Linux 验证完全一致。未连接任何真实车辆或物理设备。
 
 云端工作区重置后，从原始 v0.1 源码及已记录的返工内容重建，Linux 再次真实执行引擎测试 71/71，耗时 1.00s，之后校验 SHA-256 并迁移此补丁。
+
+## v0.3 引擎并发独立复验（Windows）
+
+针对 v0.2 独立 QA 发现后端单工作线程阻塞不同虚拟设备，复查引擎边界。未修改引擎运行逻辑及断言身份；保持 41 个原注册断言和已有 fingerprint。
+
+新增 engine/tests/test_concurrent_devices.py 四项：
+
+1. 两个设备在首个实际遥测事件同步到达屏障，保证两个用例虚拟总线在同一时段存在；设备 A 注入蓝牙超时、过热，设备 B 正常。分别观测并解码 CAN RX 蓝牙连接 0/1、温度 88/30，固定同种子时车速电压一致。
+2. 两设备执行中同时阻塞在第一用例完成事件，外部精准取消 A，A 的后续断言未执行，B 三条断言均通过；A 后次重试可正常运行。
+3. A 在途任务快照仍使用原始故障配置，更新 A 监控故障后，新任务才使用新配置；同时执行的 B 不受影响。
+4. 追踪实际创建的虚拟 CAN 通道，两个监控加两个独立用例一共四个 UUID 通道、每通道两个总线端点；完成及取消后所有通道从 Python-CAN 虚拟注册表移除，两个执行线程退出。
+
+实际 Windows 根目录 .venv 执行结果：
+
+| 命令 | 结果 |
+|---|---|
+| python -m pytest engine/tests/test_concurrent_devices.py -q --tb=short -p no:cacheprovider | 4 passed in 0.08s，退出码 0 |
+| python -m pytest engine/tests -q --tb=short -p no:cacheprovider（独立临时目录，第 1 轮） | 75 passed in 1.18s，退出码 0 |
+| 同上（独立临时目录，第 2 轮） | 75 passed in 1.15s，退出码 0 |
+
+这里只验证独立引擎实例的并发与隔离能力。调度器实际并行派发、每设备互斥及退出时工作线程汇合需由业务后端验收覆盖；未连接真实 CAN 或 ECU。

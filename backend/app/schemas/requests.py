@@ -1,12 +1,27 @@
 from __future__ import annotations
 from typing import Literal, Any
 from datetime import datetime
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
+from math import isfinite
 
 Fault = Literal["bluetooth_timeout","hvac_feedback","battery_overheat","can_drop","sensor_anomaly","device_offline","signal_delay"]
 
+def check_finite(value):
+    if isinstance(value,float) and not isfinite(value):
+        raise ValueError("JSON 数值必须为有限数字")
+    if isinstance(value,dict):
+        for key,item in value.items():
+            check_finite(key);check_finite(item)
+    elif isinstance(value,(list,tuple)):
+        for item in value: check_finite(item)
+
 class RequestBody(BaseModel):
-    model_config=ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config=ConfigDict(extra="forbid", str_strip_whitespace=True,allow_inf_nan=False)
+    @model_validator(mode="before")
+    @classmethod
+    def reject_nonfinite(cls,value):
+        check_finite(value)
+        return value
 
 class Login(RequestBody):
     username: str=Field(min_length=1,max_length=64)

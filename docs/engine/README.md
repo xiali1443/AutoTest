@@ -182,3 +182,11 @@ python -m engine run BAT-TEMP-001 --fault-config '{"battery_overheat":{"temperat
 ## 6. 开源依赖
 
 实际使用 Python 3.12、[python-can](https://github.com/hardbyte/python-can)、[cantools](https://github.com/cantools/cantools)、[Pytest](https://github.com/pytest-dev/pytest) 和 [Allure Pytest](https://github.com/allure-framework/allure-python)；项目引擎代码及 DBC 为自行实现，不直接复制上游源码。安装的第三方依赖各自遵循其发布包许可证。
+
+### 并发执行约定（v0.3）
+
+不同虚拟设备可以由独立的 TestEngine 实例在独立线程中同时运行。一个实例内部仍以运行锁限制同一时间只执行一个任务；业务调度器必须维护每个活动设备/任务对应的实例，不能用一个实例并发执行多个任务。每个实例及每个执行用例拥有单独的 UUID 虚拟 CAN 通道（独立发送端和接收端）。DBC 为同一份只读模型，数据状态、固定种子、故障及取消事件不共享。
+
+调度器需将取消请求准确路由到指定任务实例的 cancel()，并在工作线程退出时关闭该实例（使用 with TestEngine(...) 或 try/finally）。监控实例的故障更新不会改变已捕获测试条件的在途任务；新任务读取新配置。引擎不创建后台工作线程、不分配业务设备资源，业务侧负责最大线程数、每设备互斥、任务状态持久化，以及关闭时等待线程结束。
+
+测试 engine/tests/test_concurrent_devices.py 通过屏障或事件同步证明真实并行执行、各自的 CAN 接收帧、故障注入及取消隔离、监控快照、总线和工作线程全部释放；不依赖基于时间估计的重叠判定。它验证引擎边界而不是后端调度策略，实际并行调度还需后端与端到端测试验证。

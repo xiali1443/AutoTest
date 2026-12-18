@@ -1,6 +1,6 @@
 import {describe,it,expect,vi,beforeEach,afterEach} from 'vitest'
 import {mock} from '../mock'
-import {formatRate,summarizeMock,classifyMock} from '../reporting'
+import {formatRate,summarizeMock,classifyMock,usablePassedEvidence,blockedRetestCandidate} from '../reporting'
 import {api,client} from '../api'
 import type {Run,RunResult,CaseSnapshot} from '../types'
 const storage=new Map<string,string>()
@@ -48,6 +48,31 @@ describe('QA v0.2 regression semantics',()=>{
   expect((await mock.retestCandidates(d.id)).items.map(c=>c.run_id)).toEqual([fixed.id])
   const resolved=await mock.patchDefect(d.id,{status:'resolved',retest_run_ids:[fixed.id],resolution_method:'retest'})
   expect(resolved.resolution_method).toBe('retest')
+ })
+ it('rejects older passing evidence when a newer comparable assertion failed, even if omitted',async()=>{
+  const bt=(await mock.cases()).items[0]
+  const baseline=await mock.createRun({name:'original failure',device_id:'virt-01',case_ids:[bt.id],faults:['bluetooth_timeout']});await complete(baseline.id)
+  const d=await mock.createDefect({title:'source failed',status:'open',severity:'high',run_id:baseline.id,case_id:bt.id})
+  const earlierPass=await mock.createRun({name:'early pass',device_id:'virt-01',case_ids:[bt.id],faults:[]});await complete(earlierPass.id)
+  const newerFail=await mock.createRun({name:'new failure',device_id:'virt-01',case_ids:[bt.id],faults:['bluetooth_timeout']});await complete(newerFail.id)
+  const history=(await mock.retestCandidates(d.id)).items
+  const early=history.find(c=>c.run_id===earlierPass.id)!
+  expect(early.superseded_by).toBe(newerFail.id)
+  expect(blockedRetestCandidate(early)).toBe(true)
+  expect(usablePassedEvidence(early)).toBe(false)
+  expect(history[0]).toMatchObject({run_id:newerFail.id,latest:true,result_status:'failed',eligible_for_resolution:false})
+  await expect(mock.patchDefect(d.id,{status:'resolved',retest_run_ids:[earlierPass.id],resolution_method:'retest'})).rejects.toThrow()
+  await expect(mock.patchDefect(d.id,{status:'resolved',retest_run_ids:[earlierPass.id,newerFail.id],resolution_method:'retest'})).rejects.toThrow()
+  const newestPass=await mock.createRun({name:'newest pass',device_id:'virt-01',case_ids:[bt.id],faults:[]});await complete(newestPass.id)
+  const newest=(await mock.retestCandidates(d.id)).items[0]
+  expect(newest.run_id).toBe(newestPass.id);expect(usablePassedEvidence(newest)).toBe(true)
+  const closed=await mock.patchDefect(d.id,{status:'resolved',retest_run_ids:[newestPass.id],resolution_method:'retest'})
+  expect(closed.resolution_method).toBe('retest')
+ })
+ it('does not trust a passing candidate without explicit current eligibility',()=>{
+  expect(usablePassedEvidence({run_id:'old',result_status:'passed'})).toBe(false)
+  expect(blockedRetestCandidate({run_id:'old',result_status:'passed',eligible_for_resolution:false})).toBe(true)
+  expect(usablePassedEvidence({run_id:'new',result_status:'passed',eligible_for_resolution:true})).toBe(true)
  })
  it('no valid assertion rate is null and infra error never fixed or regression',()=>{
   const run={id:'r',total:1} as Run

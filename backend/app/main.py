@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, func
 from app.api.routes import router
@@ -26,14 +28,19 @@ def create_app(settings:Settings|None=None):
         db=Database(cfg.database_url); db.initialize()
         adapter=EngineAdapter(cfg.engine_mode); bus=EventBus()
         if cfg.demo: seed_demo(db,adapter)
-        scheduler=Scheduler(db,adapter,bus,cfg.case_delay_s)
+        scheduler=Scheduler(db,adapter,bus,cfg.case_delay_s,max_workers=cfg.local_workers)
         app.state.settings=cfg;app.state.db=db;app.state.adapter=adapter;app.state.bus=bus;app.state.scheduler=scheduler
         scheduler.start(local=cfg.queue_mode=="local")
         try: yield
         finally:
             scheduler.stop();db.engine.dispose()
 
-    app=FastAPI(title="AutoTest 智能汽车软件自动化测试平台",version="0.2.0",description="所有车辆、ECU、报文及故障均在本地虚拟环境内模拟。",lifespan=lifespan)
+    app=FastAPI(title="AutoTest 智能汽车软件自动化测试平台",version="0.3.0",description="所有车辆、ECU、报文及故障均在本地虚拟环境内模拟。",lifespan=lifespan)
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request,exc:RequestValidationError):
+        # Pydantic may echo NaN/Infinity or non-serializable exception context in error input.
+        # Return standard location/message/type only; never serialize the rejected raw body.
+        return JSONResponse(status_code=422,content={"detail":[{"loc":list(e["loc"]),"msg":str(e["msg"]),"type":str(e["type"])} for e in exc.errors()]})
     cfg=settings or Settings.from_env()
     app.add_middleware(CORSMiddleware,allow_origins=list(cfg.cors_origins),allow_credentials=False,allow_methods=["GET","POST","PATCH","DELETE","OPTIONS"],allow_headers=["Authorization","Content-Type","Idempotency-Key"])
     app.include_router(router,prefix="/api/v1")

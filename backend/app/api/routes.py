@@ -440,22 +440,37 @@ def retest_evidence(s,d,r):
     base=result_map(s,baseline.id).get(d.case_id); candidate=result_map(s,r.id).get(d.case_id)
     if not base or base["status"]!="failed" or not candidate or candidate["status"] not in ASSERTION: return None
     baseline_time=datetime.fromisoformat(base["finished_at"].replace("Z","+00:00"))
-    retest_time=datetime.fromisoformat(r.created_at.replace("Z","+00:00"))
+    retest_time=datetime.fromisoformat(candidate["started_at"].replace("Z","+00:00"))
     if retest_time<baseline_time: return None
     comparable,reason=compare_identity(snapshot_map(baseline).get(d.case_id),snapshot_map(r).get(d.case_id),base,candidate)
     if not comparable: return None
-    return {"run_id":r.id,"run_name":r.name,"status":r.status,"created_at":r.created_at,"result_status":candidate["status"],"reason":reason}
+    return {"run_id":r.id,"run_name":r.name,"status":r.status,"created_at":r.created_at,"result_status":candidate["status"],"finished_at":candidate["finished_at"],"started_at":candidate["started_at"],"reason":reason}
 
-@router.get("/defects/{defect_id}/retest-candidates")
-def retest_candidates(defect_id:str,s:DB,user:Auth,page:Page=1,page_size:Size=20):
-    d=owned(s,Defect,defect_id,user)
-    if not d.case_id or not d.run_id: return list_page([],page,page_size)
-    stmt=select(Run).join(Result,Result.run_id==Run.id).where(Run.project_id==d.project_id,Run.status.in_(["passed","failed"]),Result.case_id==d.case_id,Result.status.in_(["passed","failed"]),Run.id!=d.run_id).order_by(Run.created_at.desc())
+def all_retest_candidates(s,d):
+    if not d.case_id or not d.run_id: return []
+    stmt=select(Run).join(Result,Result.run_id==Run.id).where(Run.project_id==d.project_id,Run.status.in_(["passed","failed"]),Result.case_id==d.case_id,Result.status.in_(["passed","failed"]),Run.id!=d.run_id)
     candidates=[]
     for r in s.scalars(stmt).unique():
         evidence=retest_evidence(s,d,r)
         if evidence: candidates.append(evidence)
-    return list_page(candidates,page,page_size)
+    if not candidates: return candidates
+    def chronology(e): return datetime.fromisoformat(e["finished_at"].replace("Z","+00:00"))
+    candidates.sort(key=lambda e:(chronology(e),e["run_id"]),reverse=True)
+    latest_time=chronology(candidates[0])
+    latest=[e for e in candidates if chronology(e)==latest_time]
+    # Conflicting equal finish timestamps are conservative: no automatic resolution.
+    latest_pass=all(e["result_status"]=="passed" for e in latest)
+    representative=next((e for e in latest if e["result_status"]=="failed"),latest[0])
+    for e in candidates:
+        e["latest"]=chronology(e)==latest_time
+        e["eligible_for_resolution"]=e["latest"] and latest_pass and e["result_status"]=="passed"
+        e["superseded_by"]=None if e["latest"] else representative["run_id"]
+    return candidates
+
+@router.get("/defects/{defect_id}/retest-candidates")
+def retest_candidates(defect_id:str,s:DB,user:Auth,page:Page=1,page_size:Size=20):
+    d=owned(s,Defect,defect_id,user)
+    return list_page(all_retest_candidates(s,d),page,page_size)
 
 @router.patch("/defects/{defect_id}")
 def update_defect(defect_id:str,body:DefectUpdate,s:DB,user:Auth):
@@ -479,12 +494,15 @@ def update_defect(defect_id:str,body:DefectUpdate,s:DB,user:Auth):
     if not resolving and (method is not None or reason is not None): raise HTTPException(422,"只有解决或关闭缺陷时可提交解决依据")
     if resolving and needs_evidence:
         reuse=(d.status in {"resolved","closed"} and d.resolution_method in {"manual","retest"} and not explicit_retests and method is None and reason is None)
-        chosen=d.resolution_method if reuse else (method or ("manual" if reason else "retest"))
+        chosen=d.resolution_method if reuse else (method or "retest")
+        if reason and chosen!="manual": raise HTTPException(422,"人工判定必须显式选择 manual")
         if chosen=="manual":
             resolved_reason=d.resolution_reason if reuse else reason
             if not resolved_reason or not resolved_reason.strip(): raise HTTPException(422,"人工解决必须提供明确理由")
         else:
-            if not any(e["result_status"]=="passed" for e in evidence): raise HTTPException(422,"缺少相关且可比的通过复测；或明确选择人工解决并填写理由")
+            eligible={e["run_id"] for e in all_retest_candidates(s,d) if e["eligible_for_resolution"]}
+            if not eligible.intersection(selected):
+                raise HTTPException(422,"必须选择最新且可比的通过复测；较新的失败或冲突证据不能忽略。或明确选择人工解决并填写理由")
             resolved_reason=None
         if not reuse:
             d.resolution_method=chosen;d.resolution_reason=resolved_reason;d.resolved_by=user.id;d.resolved_at=now()
