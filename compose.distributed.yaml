@@ -1,0 +1,58 @@
+# Optional development-only distributed demonstration topology.
+# Run together with compose.yaml; local SQLite mode remains default.
+x-distributed-env: &distributed-env
+  AUTOTEST_DEMO: "1"
+  ENGINE_MODE: real
+  QUEUE_MODE: celery
+  DATABASE_URL: mysql+pymysql://autotest:autotest_demo@mysql:3306/autotest?charset=utf8mb4
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: autotest
+      MYSQL_USER: autotest
+      MYSQL_PASSWORD: autotest_demo
+      MYSQL_ROOT_PASSWORD: autotest_root_demo
+    volumes:
+      - autotest-mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      retries: 15
+      timeout: 5s
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  backend:
+    environment: *distributed-env
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment: *distributed-env
+    command: ["python","-m","celery","-A","app.workers.celery_worker:celery","worker","--concurrency=2","--loglevel=INFO"]
+    depends_on:
+      backend:
+        condition: service_healthy
+  beat:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment: *distributed-env
+    command: ["python","-m","celery","-A","app.workers.celery_worker:celery","beat","--loglevel=INFO","--schedule=/tmp/autotest-celerybeat"]
+    depends_on:
+      worker:
+        condition: service_started
+volumes:
+  autotest-mysql:

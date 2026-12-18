@@ -1,0 +1,27 @@
+# Frontend / AutoTest
+## 启动
+使用 Node.js 22+，`cd frontend && npm ci && npm run dev`，默认访问 http://localhost:5173。真实后端需监听 8000（Vite 代理将 /api 转发至 http://127.0.0.1:8000，支持 WebSocket）。演示账号根据 backend 文档：admin/admin123（仅本地环境）。
+`npm run build` 执行 Vue 类型检查及生产构建，产出 dist/；`npm run preview` 预览构建文件。生产 nginx 同源代理 /api，默认由根目录 Compose 提供。禁止将本地开发账号/默认 JWT 密钥暴露到公网。
+`.env.example` 支持 `VITE_DATA_MODE=real|mock`、`VITE_API_BASE`、`VITE_PROXY_TARGET`。默认 real；可在登录页或系统设置中切换至 MOCK，切换会清除登录态。MOCK 使用 localStorage 和独立的确定性演示逻辑，与真实数据库隔离，页面、日志、报告均标明 MOCK；它不具备真实测试引擎能力。未提供真实后端时不自动回退为 MOCK。
+## 功能与组件
+- 登录、Pinia 用户状态与角色控制；后端仍负责鉴权/项目隔离。
+- Dashboard：真实任务统计、近七天执行趋势、模块分布、最近任务。
+- Cases：按模块与优先级分类、搜索、CRUD、批量删除、Excel 导入/导出、版本列表；只可选引擎注册脚本。
+- Runs：设备选择、批量用例执行、故障场景、定时与超时、状态、取消、重试、实时日志与结果详情。
+- Monitor：原创 SVG 车身状态图、ECharts 车速仪表、SOC/电流/电压/温度、座舱数据、实时历史趋势、教学 CAN 报文、告警、故障注入/清除以及历史回放。只连接本地软件仿真。
+- Reports：按执行记录选择真实断言结果、预期/实际、耗时、失败原因、历史运行通过数对比、HTML/CSV/JSON/XLSX 下载、关联缺陷。
+- Defects：创建/编辑、严重程度、流转状态、负责人、失败任务与用例关联，可关联复测运行。真实模式支持开发人员的缺陷权限。
+- Devices：设备状态、心跳、预约；项目资源列表。
+- Settings：身份、权限、数据模式信息。
+## 代码组织
+`src/main.ts` 路由与入口；`src/App.vue` 统一导航布局；`src/auth.ts` Pinia auth；`src/api.ts` Axios 和 WebSocket 数据适配器；`src/mock.ts` 明确标记的独立模式；`src/types.ts` REST 类型；`src/views/` 业务视图；`src/components/` 共享页面头部、状态标签、ECharts 渲染、车辆 SVG。
+WebSocket 自动重连（最大退避 15 秒）并通过 REST 周期刷新保证断连后数据可用。监控页在连接中断时显示轮询状态。实时历史最多保留 60 项；回放使用已保存的历史数据。
+## 验证
+- `npm test`：2 个 Vitest 用例通过（独立 mock 创建执行、由确定性故障规则失败、缺陷闭环、无故障通过、报告标记，以及状态/格式工具）。
+- `npm run build`：vue-tsc + Vite 生产构建通过。Vite 对超过 500 KB 的包发出体积建议，不影响构建。
+- Playwright：已登录独立 MOCK，并访问工作台、用例、任务、监控、报告、缺陷、设备、设置，8 个导航页面无 JS pageerror；虚拟仪表与车辆 SVG 实际显示。截图为独立模拟数据，不能当作真实引擎结果。
+- 真实后端端到端检查由架构集成负责人汇总，包含登录、真实用例列表、实时监控与任务工作流。
+## 现有边界
+首版不含完整项目与用户 CRUD 管理界面、独立审计日志页面、物理设备控制、三维车辆模型和复杂报表设计器。报告对比为运行汇总，未展示逐条回归比较。真正 RBAC、数据持久化、异步执行和故障结果以服务端为准。大规模数据筛选当前为前端加载上限 100 条后的本地筛选，生产部署应做服务端分页。Mock 无 Excel 导入、设备预约、定时任务。其余真实未验证操作不可视为已验收。
+## 上游参考
+MeterSphere、Vue Vben Admin、Allure、Grafana 借鉴企业管理布局、状态呈现和监控思路；没有复制代码/图片。源码直接依赖 Vue 3、TypeScript、Vite、Vue Router、Pinia、Element Plus、Axios、Apache ECharts，见 package.json / package-lock.json，许可证跟随各 npm 包。车辆示意为原创 SVG。
